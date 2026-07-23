@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Appointment Scheduler — Pseudocode</title>
+  <style>
+    :root { --fg:#1f2937; --muted:#6b7280; --bg:#ffffff; --codebg:#0b1220; --codefg:#e5e7eb; }
+    body { margin: 40px auto; max-width: 900px; font: 16px/1.6 "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--fg); background: var(--bg); }
+    h1,h2 { line-height: 1.25; margin: 1.2em 0 0.4em; }
+    h1 { font-size: 28px; }
+    h2 { font-size: 20px; border-bottom: 2px solid #e5e7eb; padding-bottom: 6px; }
+    pre { background: var(--codebg); color: var(--codefg); padding: 16px; border-radius: 8px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>Pseudocode: Appointment Scheduler</h1>
+
+  <h2>1) Create Appointment (from dialog)</h2>
+  <pre><code>on OK clicked:
+  title ← readText(titleField)
+  date ← parseDate(dateField)
+  startTime ← parseTime(startField)
+  endTime ← parseTime(endField)
+  start ← combine(date, startTime)
+  end ← combine(date, endTime)
+  location ← readText(locationField)
+  allDay ← readBoolean(allDayCheck)
+  minutes ← parseIntOrDefault(reminderField, 10)
+  reminders ← []
+  if minutes ≥ 0:
+     reminders.add(Reminder(minutes, POPUP))
+
+  freq ← parseEnum(freqBox)
+  interval ← parsePositiveIntOrDefault(intervalField, 1)
+  recurrence ← null
+  if freq ≠ NONE:
+     recurrence ← RecurrenceRule(freq, interval, byDay=emptySet, count=null, until=null)
+
+  appointment ← Appointment(id=null, title, description="", start, end,
+                             location, allDay, recurrence, reminders,
+                             createdAt=null, updatedAt=null)
+
+  try:
+     schedulerService.create(appointment)
+     close dialog
+  catch error:
+     show error message (optional)
+     close dialog</code></pre>
+
+  <h2>2) Update Appointment (from dialog)</h2>
+  <pre><code>selected ← getSelectedAppointmentFromTableOrCalendar()
+master ← resolveMaster(selected)  // strip occurrence suffix if any
+open dialog with master prefilled
+if dialog returns updatedAppointment:
+   schedulerService.update(updatedAppointment)
+   refreshView()</code></pre>
+
+  <h2>3) Delete Appointment</h2>
+  <pre><code>selected ← getSelectedAppointment()
+master ← resolveMaster(selected)
+if confirm("Delete?"):
+   schedulerService.delete(master.id)
+   refreshView()</code></pre>
+
+  <h2>4) View Refresh (central UI refresh)</h2>
+  <pre><code>function refreshView():
+  range ← computeRange(currentDate, viewMode)
+  all ← schedulerService.listInRange(range.start, range.end)
+  query ← toLowerCase(searchField.text)
+  displayed ← filter(all, a → query is empty OR a.title contains query)
+  displayed ← sort(displayed by a.startDateTime)
+
+  // update table
+  clear(tableModel)
+  for a in displayed:
+     addRow(tableModel, [a.startDateTime, a.endDateTime, a.title])
+
+  // update calendar
+  calendarView.setCurrentDate(currentDate)
+  calendarView.setViewMode(viewModeToCalendarMode(viewMode))
+  calendarView.setAppointments(displayed)
+
+  // update cards
+  cardListView.setAppointments(displayed)
+
+  // update day grid
+  dayGridPanel.setDate(currentDate)
+  dayGridPanel.setAppointments(displayed)
+
+  updateWindowTitle(viewMode, range)
+  updateStatusBar(count=displayed.size, total=all.size)</code></pre>
+
+  <h2>5) Compute Range (Day/Week/Month)</h2>
+  <pre><code>function computeRange(currentDate, viewMode):
+  if viewMode == DAY:
+     return [currentDate at 00:00, currentDate at 23:59:59]
+  if viewMode == WEEK:
+     weekStart ← currentDate shifted back to Monday
+     weekEnd ← weekStart + 6 days at 23:59:59
+     return [weekStart 00:00, weekEnd 23:59:59]
+  if viewMode == MONTH:
+     first ← first day of currentDate's month
+     last ← last day of currentDate's month
+     return [first 00:00, last 23:59:59]</code></pre>
+
+  <h2>6) Conflict Detection</h2>
+  <pre><code>function hasConflict(candidate):
+  windowStart ← candidate.start - 12h
+  windowEnd ← candidate.end + 12h
+  for existing in repository.findInRange(windowStart, windowEnd):
+     if existing.id != candidate.id AND overlap(existing, candidate):
+         return true
+  return false
+
+function overlap(a, b):
+  return a.end > b.start AND b.end > a.start</code></pre>
+
+  <h2>7) List Appointments in Range (with recurrence expansion)</h2>
+  <pre><code>function listInRange(start, end):
+  expanded ← []
+  for a in repository.findAll():
+     if a.recurrence is null OR a.recurrence.frequency == NONE:
+        if overlap([a.start,a.end], [start,end]):
+           expanded.add(a)
+     else:
+        expanded.addAll(expandRecurrence(a, start, end))
+  return expanded</code></pre>
+
+  <h2>8) Expand Recurrence</h2>
+  <pre><code>function expandRecurrence(master, rangeStart, rangeEnd):
+  rr ← master.recurrence
+  if rr is null OR rr.frequency == NONE:
+     return []
+
+  occurrenceStart ← master.start
+  occurrenceEnd ← master.end
+  count ← 0
+  out ← []
+
+  while occurrenceStart < rangeEnd:
+     withinUntil ← (rr.until is null) OR (occurrenceStart.toDate() ≤ rr.until)
+     if not withinUntil: break
+
+     include ← (occurrenceEnd ≥ rangeStart) AND (occurrenceStart ≤ rangeEnd)
+     if include:
+        copy ← master.cloneWithNewTimes(occurrenceStart, occurrenceEnd)
+        copy.id ← master.id + ":" + formatDateTime(occurrenceStart)
+        out.add(copy)
+
+     count ← count + 1
+     if (rr.count != null AND count ≥ rr.count): break
+
+     switch rr.frequency:
+       case DAILY:
+         occurrenceStart ← occurrenceStart + rr.interval days
+         occurrenceEnd ← occurrenceEnd + rr.interval days
+       case WEEKLY:
+         if rr.byDay is not empty:
+            nextDate ← nextMatchingWeeklyDate(occurrenceStart.date, rr.byDay, rr.interval)
+            occurrenceStart ← combine(nextDate, occurrenceStart.time)
+            occurrenceEnd ← combine(nextDate, occurrenceEnd.time)
+         else:
+            occurrenceStart ← occurrenceStart + rr.interval weeks
+            occurrenceEnd ← occurrenceEnd + rr.interval weeks
+       case MONTHLY:
+         occurrenceStart ← occurrenceStart + rr.interval months
+         occurrenceEnd ← occurrenceEnd + rr.interval months
+       default:
+         break loop
+
+  return out</code></pre>
+
+  <h2>9) Quick Add</h2>
+  <pre><code>function onQuickAdd(text):
+  if text is empty: return
+  [title, times?] ← splitOn('@', text)
+  if times present:
+     [startStr, endStr] ← splitOn('-', times)
+     startT ← parseTime(startStr)
+     endT ← parseTime(endStr)
+  else:
+     startT ← nowRoundedToMinute()
+     endT ← startT + 1 hour
+  date ← currentDate
+  a ← Appointment(title, combine(date,startT), combine(date,endT))
+  schedulerService.create(a)
+  clear(quickAddField)
+  refreshView()</code></pre>
+
+  <h2>10) Import/Export ICS</h2>
+  <pre><code>function exportIcs(file):
+  [start, end] ← computeRange(currentDate, viewMode)
+  list ← schedulerService.listInRange(start, end)
+  icsService.exportIcs(file, list)
+
+function importIcs(file):
+  list ← icsService.importIcs(file)
+  for a in list:
+     schedulerService.create(a)
+  refreshView()</code></pre>
+
+</body>
+</html>
+
+

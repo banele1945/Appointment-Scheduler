@@ -1,0 +1,116 @@
+@startuml
+title Appointment Scheduler - Class Diagram
+
+package app.model {
+  class Appointment {
+    - id : String
+    - title : String
+    - description : String
+    - startDateTime : LocalDateTime
+    - endDateTime : LocalDateTime
+    - location : String
+    - allDay : boolean
+    - recurrenceRule : RecurrenceRule
+    - reminders : List<Reminder>
+    - createdAt : LocalDateTime
+    - updatedAt : LocalDateTime
+  }
+
+  class RecurrenceRule {
+    + enum Frequency { NONE, DAILY, WEEKLY, MONTHLY }
+    - frequency : Frequency
+    - interval : int
+    - byDay : EnumSet<DayOfWeek>
+    - count : Integer
+    - until : LocalDate
+  }
+
+  class Reminder {
+    + enum Method { POPUP }
+    - minutesBefore : int
+    - method : Method
+  }
+}
+
+package app.repo {
+  interface AppointmentRepository {
+    + save(a: Appointment) : String
+    + update(a: Appointment) : void
+    + delete(id: String) : void
+    + findById(id: String) : Optional<Appointment>
+    + findAll() : List<Appointment>
+    + findInRange(start: LocalDateTime, end: LocalDateTime) : List<Appointment>
+  }
+
+  class CsvAppointmentRepository implements AppointmentRepository {
+    - file : File
+    - dtf : DateTimeFormatter
+  }
+}
+
+package app.service {
+  class SchedulerService {
+    - repository : AppointmentRepository
+    + create(a: Appointment) : String
+    + update(a: Appointment) : void
+    + delete(id: String) : void
+    + findById(id: String) : Optional<Appointment>
+    + listInRange(start: LocalDateTime, end: LocalDateTime) : List<Appointment>
+    - expandRecurrence(master: Appointment, start: LocalDateTime, end: LocalDateTime) : List<Appointment>
+  }
+
+  class IcsService {
+    - schedulerService : SchedulerService
+    + exportIcs(file: File, list: List<Appointment>) : void
+    + importIcs(file: File) : List<Appointment>
+  }
+
+  class ReminderScheduler {
+    - schedulerService : SchedulerService
+    + start() : void
+  }
+}
+
+package app.ui {
+  class MainFrame {
+    - schedulerService : SchedulerService
+    - reminderScheduler : ReminderScheduler
+    - icsService : IcsService
+    - displayed : List<Appointment>
+    + refreshView() : void
+  }
+
+  class CalendarView {
+    - currentDate : LocalDate
+    - viewMode : ViewMode
+    - appointments : List<Appointment>
+  }
+
+  class DayGridPanel { }
+  class CardListView { }
+
+  class AppointmentDialog {
+    - original : Appointment
+    + showDialog() : Appointment
+  }
+}
+
+Appointment "*" o--> "1" RecurrenceRule
+Appointment "*" o--> "*" Reminder
+
+CsvAppointmentRepository ..|> AppointmentRepository
+
+SchedulerService --> AppointmentRepository
+IcsService --> SchedulerService
+ReminderScheduler --> SchedulerService
+
+MainFrame --> SchedulerService
+MainFrame --> ReminderScheduler
+MainFrame --> IcsService
+
+CalendarView --> Appointment
+CardListView --> Appointment
+DayGridPanel --> Appointment
+AppointmentDialog --> Appointment
+
+@enduml

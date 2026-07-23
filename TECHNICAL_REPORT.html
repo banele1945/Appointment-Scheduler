@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Appointment Scheduler — Technical Report</title>
+  <style>
+    :root { --fg:#1f2937; --muted:#6b7280; --accent:#2563eb; --bg:#ffffff; --codebg:#0b1220; --codefg:#e5e7eb; }
+    * { box-sizing: border-box; }
+    body { margin: 40px auto; max-width: 900px; font: 16px/1.6 "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--fg); background: var(--bg); }
+    h1,h2,h3 { line-height: 1.25; margin: 1.2em 0 0.4em; color: #0f172a; }
+    h1 { font-size: 28px; }
+    h2 { font-size: 22px; border-bottom: 2px solid #e5e7eb; padding-bottom: 6px; }
+    h3 { font-size: 18px; }
+    p { margin: 0.6em 0; }
+    ul,ol { padding-left: 1.25em; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+    pre { background: var(--codebg); color: var(--codefg); padding: 16px; border-radius: 8px; overflow: auto; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .muted { color: var(--muted); }
+    header { margin-bottom: 24px; }
+  </style>
+  <!-- Print to PDF: Ctrl+P in a browser, or use Edge headless command provided in the repo README/notes. -->
+  <meta name="description" content="Technical report for the Appointment Scheduler project."/>
+</head>
+<body>
+  <header>
+    <h1>Appointment Scheduler: Technical Documentation</h1>
+    <p class="muted">Group Project — Desktop Java/Swing application with CSV persistence and iCalendar export</p>
+  </header>
+
+  <h2>1. Introduction</h2>
+  <p>We designed and implemented a desktop Appointment Scheduler to help users plan and visualize events, set reminders, and export schedules. The application emphasizes a clean, modern user interface with multiple representations of the same data (calendar grid, card list, and table), while keeping the data model and persistence simple and portable (CSV file). Our scope includes local CRUD for appointments, basic recurrence rules, reminder scheduling, and iCalendar export suitable for integration with Google Calendar and other clients.</p>
+  <p>The codebase is written in Java with Swing for the UI, following a layered architecture that separates the domain model, data access, services, and user interface components. Throughout development, we focused on readability, maintainability, and pragmatic features that can be extended by future contributors.</p>
+  <p>This document explains the main components, our design approach, engineering methods, tools used, and results, along with a discussion of known limitations (including the recurrence rendering behavior we investigated).</p>
+
+  <h2>2. High-Level Architecture and Components</h2>
+  <p>The application is organized into four primary layers/namespaces under <code>src/app</code>:</p>
+  <ul>
+    <li><strong>Model (<code>app.model</code>)</strong>
+      <ul>
+        <li><code>Appointment</code>: Core domain entity representing one appointment instance, including title, description, time range, location, all-day flag, optional <code>RecurrenceRule</code>, and <code>Reminder</code> list.</li>
+        <li><code>RecurrenceRule</code>: Frequency/interval rule for repeating appointments (NONE, DAILY, WEEKLY, MONTHLY), optional <code>byDay</code>, optional <code>until</code> or <code>count</code>.</li>
+        <li><code>Reminder</code>: A time offset and method (e.g., POPUP) used by the reminder subsystem.</li>
+      </ul>
+    </li>
+    <li><strong>Repository (<code>app.repo</code>)</strong>
+      <ul>
+        <li><code>AppointmentRepository</code>: Interface abstracting CRUD and range queries.</li>
+        <li><code>CsvAppointmentRepository</code>: CSV-backed implementation that persists all appointments to <code>appointments.csv</code>. It serializes/deserializes optional recurrence and reminders.</li>
+      </ul>
+    </li>
+    <li><strong>Services (<code>app.service</code>)</strong>
+      <ul>
+        <li><code>SchedulerService</code>: Core domain service for validation, conflict detection, listing appointments in a time range (including expansion of recurrence), and deletion. This is the primary source of truth for the UI.</li>
+        <li><code>ReminderScheduler</code>: A simple scheduler that periodically scans upcoming events and triggers reminder behavior.</li>
+        <li><code>IcsService</code>: Import/export helpers for <code>.ics</code> files; supports export to integrate with Google Calendar and other calendar clients.</li>
+        <li><code>GoogleCalendarSync</code>: Placeholder for future direct sync; currently export-based flows are preferred for reliability and user control.</li>
+      </ul>
+    </li>
+    <li><strong>UI (<code>app.ui</code>)</strong>
+      <ul>
+        <li><code>MainFrame</code>: Top-level window. Hosts toolbar, search, quick-add, and a tabbed pane with three different views: Calendar, Cards, and Table. It is responsible for pulling data from <code>SchedulerService</code> and pushing it into views via <code>refreshView()</code>.</li>
+        <li><code>CalendarView</code>: A modern day/week calendar visualization with appointment blocks.</li>
+        <li><code>CardListView</code>: A vertical, colorful card-based list of appointments, optimized for scannability.</li>
+        <li><code>DayGridPanel</code>: A scrollable day grid timeline, useful as a compact alternative to the main calendar.</li>
+        <li><code>AppointmentDialog</code>: Modal dialog to create and edit appointments, including reminders and recurrence settings.</li>
+      </ul>
+    </li>
+  </ul>
+  <p>Application startup occurs in <code>app.Main</code>: we instantiate the repository and services, construct the <code>MainFrame</code>, and start the <code>ReminderScheduler</code>.</p>
+
+  <h2>3. Design Approach</h2>
+  <p>We followed a pragmatic, layered architecture (a simplified MVC/MVP hybrid):</p>
+  <ul>
+    <li>The Model layer owns the data types and invariants (e.g., <code>end &gt; start</code>). The model is intentionally “fat” enough to capture semantics (e.g., <code>RecurrenceRule</code>) without embedding IO or UI details.</li>
+    <li>The Repository layer encapsulates persistence. We chose CSV for transparency and ease of inspection; this allows team members to open or version-control the schedule without special tooling.</li>
+    <li>The Service layer owns coordination logic: validation, conflict checks, and recurrence expansion. <code>SchedulerService</code> is the primary façade used by UI and export/import services.</li>
+    <li>The UI layer is responsible for rendering and user interaction. Views do not contain persistence or business rules; they compose services to fetch and display data.</li>
+  </ul>
+  <p>This separation keeps concerns explicit and testable. For example, recurrence expansion can evolve without rewriting the UI. Conversely, we can add new views (e.g., a month grid) without touching persistence.</p>
+  <p>We prioritized human-readable code, explicit naming, and guard clauses to keep control flow flatter and easier to reason about. Comments in the code focus on non-obvious rationale, performance or security caveats, and important UI rendering details.</p>
+
+  <h2>4. Engineering Method</h2>
+  <p>We iterated in short cycles:</p>
+  <ol>
+    <li>Establish core types (<code>Appointment</code>, <code>RecurrenceRule</code>, <code>Reminder</code>) and repository contract.</li>
+    <li>Implement CRUD over CSV with robust serialization that tolerates optional fields.</li>
+    <li>Build <code>SchedulerService</code> around validation, conflicts, and time-range queries with recurrence expansion.</li>
+    <li>Create the UI and wire it to <code>SchedulerService</code> (table, cards, calendar view) with consistent refresh behavior.</li>
+    <li>Add conveniences: quick-add, search, export to <code>.ics</code>, and a simple reminder scheduler.</li>
+    <li>Polish: colors, typography, and selection behaviors.</li>
+    <li>Investigate recurrence edge cases based on real user flows and adjust parsing/input validation to be resilient.</li>
+  </ol>
+  <p><strong>Validation and conflict detection:</strong></p>
+  <ul>
+    <li>Appointments must have <code>endTime &gt; startTime</code>.</li>
+    <li>Conflicts are detected by checking overlap against a time window around the candidate (uses <code>overlap</code> helper in <code>SchedulerService</code>).</li>
+  </ul>
+  <p><strong>Recurrence expansion strategy:</strong></p>
+  <ul>
+    <li>We expand recurring masters into occurrences for a requested range (Day/Week/Month). For <code>WEEKLY</code>, optional <code>byDay</code> is honored; otherwise we advance by whole weeks. <code>DAILY</code> and <code>MONTHLY</code> advance by interval.</li>
+    <li><code>until</code> and <code>count</code> bounds are applied during expansion.</li>
+  </ul>
+
+  <h2>5. Skills and Tools Used</h2>
+  <ul>
+    <li>Language/Platform: Java, Swing</li>
+    <li>Persistence: CSV (custom serializer/deserializer)</li>
+    <li>Calendar Interop: iCalendar <code>.ics</code> export (and basic import), compatible with Google Calendar</li>
+    <li>Project Tools: Basic Git-based workflow, PlantUML for class diagrams (provided in repository)</li>
+    <li>Design Practices: Layered architecture, explicit naming, guard clauses, targeted comments, and defensive parsing</li>
+  </ul>
+
+  <h2>6. Results and Analysis</h2>
+  <p><strong>User Experience:</strong></p>
+  <ul>
+    <li>The application provides three synchronized views of the same data so users can choose what suits their task:
+      <ul>
+        <li>Calendar (day/week) for spatial planning and visual overlaps</li>
+        <li>Card list for quick scanning and a pleasant overview</li>
+        <li>Table for precise sorting and selection</li>
+      </ul>
+    </li>
+    <li>Quick-add enables rapid creation from the toolbar using a simple syntax (e.g., <code>Meeting @ 09:00-10:00</code>).</li>
+    <li>Search filters results live across all views.</li>
+  </ul>
+  <p><strong>Performance and Portability:</strong></p>
+  <ul>
+    <li>For a single-user, desktop scenario with moderate data, CSV is a good tradeoff: zero setup, easy backups, and VCS-friendly.</li>
+    <li>Rendering is smooth due to lightweight custom painting in Swing and modest layout work.</li>
+  </ul>
+  <p><strong>Interoperability:</strong></p>
+  <ul>
+    <li>Export produces a <code>.ics</code> file compatible with Google Calendar import flows. This keeps the user in control of their data and avoids pitfalls with live API credentials.</li>
+  </ul>
+  <p><strong>Robustness Improvements Completed:</strong></p>
+  <ul>
+    <li>We made <code>AppointmentDialog</code> more tolerant of user input (e.g., default interval to <code>1</code> if blank or invalid), reducing the chance of silent failures.</li>
+    <li>We hardened <code>CsvAppointmentRepository</code> so malformed recurrence tokens don’t drop entire appointments during load. Instead, we fall back to safe defaults.</li>
+  </ul>
+  <p><strong>Known Limitations and Open Items:</strong></p>
+  <ul>
+    <li><em>Recurrence visibility bug:</em> While the service expands recurring events for a given range, there remains a user-reported scenario where switching from NONE to a recurring frequency can make events appear missing or not saved. We improved input validation and parsing to prevent common causes (invalid interval, malformed CSV fields), and we adjusted expansion to consider all appointments, not just those in-range. However, the issue can still be reproduced in some workflows. We will list this as a known limitation and recommend a follow-up iteration to stabilize:
+      <ul>
+        <li>Add unit tests around <code>listInRange</code> and expansion boundaries.</li>
+        <li>Persist “occurrence id” separately if needed to distinguish displayed instances vs. masters.</li>
+        <li>Add UI hints when editing recurring events to clarify what will be shown in the current view.</li>
+      </ul>
+    </li>
+    <li><em>Recurrence rule depth:</em> We support basic <code>DAILY</code>, <code>WEEKLY</code> (with optional <code>byDay</code>), and <code>MONTHLY</code>. More advanced RRULE features (e.g., <code>BYMONTHDAY</code>, <code>EXDATE</code>, <code>BYSETPOS</code>) are intentionally out of scope but can be added to <code>RecurrenceRule</code> and <code>SchedulerService.expandRecurrence</code> later.</li>
+    <li><em>Multi-user and concurrency:</em> CSV persistence is not designed for concurrent writes; the current solution is ideal for single-user desktop use. A future iteration could add a database-backed repository with record-level locking or synchronization.</li>
+    <li><em>Time zones and DST:</em> The current model uses local date-times; time-zone conversions and DST edge cases are out of scope. A future version might adopt <code>ZonedDateTime</code> with explicit zone selection.</li>
+  </ul>
+
+  <h2>7. Conclusion</h2>
+  <p>We delivered a portable, user-friendly Appointment Scheduler with a clear architecture and code that is approachable for future contributors. The layered design allows us to extend functionality—such as richer recurrence, alternative data stores, or new views—without disturbing existing components. Our UI offers multiple synchronized perspectives on the same data and integrates with external calendars via <code>.ics</code> export.</p>
+  <p>We acknowledge the current limitation around editing/saving recurring events and visibility in certain scenarios. We mitigated the most likely causes via defensive input handling and parsing, but we recommend a dedicated test pass and additional diagnostics to fully close this gap in a subsequent iteration. Despite this, the core scheduling, visualization, import/export, and reminder features operate reliably and meet our project goals. The codebase structure, comments, and documentation (including the pseudocode and UML diagram in this repository) are intended to make the next round of improvements straightforward for our team.</p>
+</body>
+</html>
+
+
